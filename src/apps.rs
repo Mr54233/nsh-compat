@@ -200,6 +200,11 @@
 //!   given, else with none, as on Linux, where the system does not say
 //!   where the icon is. It fails when the app shows no tray icon, or one
 //!   without an `onClick`;
+//! - `tray wheel <notches>`: the user scrolls the wheel over the app's
+//!   tray icon (`Tray.set`, on a desktop platform): the platform reports
+//!   its `onWheel` with the notches, positive up (`TrayWheelEvent`'s
+//!   `delta`). It fails when the app shows no tray icon, or one without
+//!   an `onWheel`;
 //! - `covers <item>`: no step, a claim: the script checks what `<item>` (a
 //!   part of the API as coverage.rs names it) does (coverage.rs
 //!   verifies it).
@@ -2281,11 +2286,8 @@ pub(crate) fn run(code: String, script: &str, dir: &Path) -> Result<(), Failure>
                     }
                 }
                 "tray" => {
-                    let bounds = tray_click_bounds(arg).ok_or_else(|| {
-                        format!("`{line}`: tray click [<x> <y> <width> <height>]")
-                    })?;
                     run.settle(TAP_WAIT);
-                    let payload = match tray_click(run.views.tray.as_ref(), bounds) {
+                    let payload = match tray_step(run.views.tray.as_ref(), arg) {
                         Ok(payload) => payload,
                         Err(what) => return failed(what.into(), &run),
                     };
@@ -2832,6 +2834,51 @@ fn tray_click_bounds(arg: &str) -> Option<Option<Bounds<Points>>> {
         point(px(x), px(y)),
         size(px(width), px(height)),
     )))
+}
+
+/// The root's menu event a `tray` step makes: a `click` reports the click's
+/// id with the icon's frame where the system says where the icon is, a
+/// `wheel <notches>` reports the wheel's id with the notches, positive up
+/// (`TrayWheelEvent`'s `delta`). Fails when the step is neither, or the app
+/// shows no icon, or one without the callback.
+fn tray_step(
+    tray: Option<&Tray>,
+    arg: &str,
+) -> Result<Vec<(&'static str, PayloadValue)>, String> {
+    let (verb, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+    match verb {
+        "click" => tray_click(
+            tray,
+            tray_click_bounds(arg)
+                .ok_or_else(|| "`tray click [<x> <y> <width> <height>]`".to_owned())?,
+        )
+        .map_err(|e| e.to_owned()),
+        "wheel" => {
+            let notches = numbers::<1>(rest)
+                .filter(|n| n[0].is_finite() && n[0] as i32 as f32 == n[0])
+                .map(|n| n[0] as i32)
+                .ok_or_else(|| "`tray wheel <notches>`".to_owned())?;
+            tray_wheel(tray, notches).map_err(|e| e.to_owned())
+        }
+        _ => Err("`tray click [...]` or `tray wheel <notches>`".to_owned()),
+    }
+}
+
+/// The root's menu event a wheel over the app's tray icon makes: the wheel's
+/// id and the notches. Fails when there is no icon, or no `onWheel`.
+fn tray_wheel(
+    tray: Option<&Tray>,
+    notches: i32,
+) -> Result<Vec<(&'static str, PayloadValue)>, &'static str> {
+    let wheel = match tray {
+        None => return Err("the app shows no tray icon"),
+        Some(tray) if tray.wheel == 0 => return Err("the tray icon has no onWheel"),
+        Some(tray) => tray.wheel,
+    };
+    Ok(vec![
+        ("id", PayloadValue::Number(f64::from(wheel))),
+        ("delta", PayloadValue::Number(f64::from(notches))),
+    ])
 }
 
 /// The root's menu event a click on the app's tray icon makes, as the
